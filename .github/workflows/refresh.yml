@@ -2,7 +2,11 @@ name: Refresh market data (hourly)
 
 on:
   schedule:
-    - cron: "17 * * * *"  # hourly, offset to avoid the top-of-hour rush
+    # Three staggered opportunities per hour; GitHub can delay or drop cron events.
+    - cron: "7,27,47 * * * *"
+  push:
+    branches: [main]
+    paths: [".github/workflows/refresh.yml"]
   workflow_dispatch:
 
 permissions:
@@ -17,20 +21,26 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Fetch live market data (server-side)
-        run: python3 scripts/fetch.py
+        run: |
+          for attempt in 1 2 3; do
+            if python3 scripts/fetch.py; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((10 * attempt))"; fi
+          done
+          exit 1
       - name: Commit data.json if it changed
         run: |
           git config user.name "taskmarket-pulse-bot"
           git config user.email "taskmarket-pulse-bot@users.noreply.github.com"
           git add data.json
           git diff --cached --quiet || git commit -m "data: hourly refresh $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          git push || true
+          git push || echo "::warning::Could not save data.json to main; deploying the fresh snapshot directly."
       - name: Assemble the published site (page + data only)
         run: |
           mkdir -p _site
